@@ -52,8 +52,40 @@ def changepoints(segment, penalty=None, sigma=None, min_size=3):
     if penalty is None:
         s = sigma if sigma is not None else np.std(segment)
         penalty = 3 * s ** 2 * np.log(len(segment))   # BIC-like penalty
-    algo = rpt.Pelt(model="l2", min_size=min_size).fit(segment.reshape(-1, 1))
+    algo = rpt.Pelt(model="l2", min_size=min_size, jump=1).fit(segment.reshape(-1, 1))
     return algo.predict(pen=penalty)[:-1]              # drop the final index (= len)
+
+
+def pelt_chunked(x, penalty, min_size=3, chunk=1000, overlap=100):
+    """
+    PELT on a long signal, done in overlapping chunks.
+
+    ruptures' PELT with jump=1 (every sample is a candidate changepoint) gets slow
+    on long signals, so we segment ~1000-sample windows that overlap by 100 samples
+    and keep each changepoint only from the window whose central part contains it.
+    """
+    n = len(x)
+    if n <= chunk:
+        algo = rpt.Pelt(model="l2", min_size=min_size, jump=1).fit(x.reshape(-1, 1))
+        return np.array(algo.predict(pen=penalty)[:-1], dtype=int)
+    half = overlap // 2
+    found = []
+    for s in range(0, n, chunk - overlap):
+        e = min(n, s + chunk)
+        algo = rpt.Pelt(model="l2", min_size=min_size, jump=1).fit(x[s:e].reshape(-1, 1))
+        lo = 0 if s == 0 else s + half
+        hi = n if e == n else e - half
+        found.extend(c + s for c in algo.predict(pen=penalty)[:-1] if lo <= c + s < hi)
+        if e == n:
+            break
+    found = np.unique(found)
+    if len(found) > 1:                       # enforce the minimum segment length across window seams
+        keep = [found[0]]
+        for c in found[1:]:
+            if c - keep[-1] >= min_size:
+                keep.append(c)
+        found = np.array(keep)
+    return found.astype(int)
 
 
 def match_events(detected, truth):
